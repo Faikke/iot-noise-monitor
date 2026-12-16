@@ -1,0 +1,76 @@
+import os, sqlite3, sys, unittest
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core import new_zone, step, validate_event, utc_now, iso
+from datetime import timedelta
+
+
+def feed(values):
+    s = new_zone()
+    for v in values:
+        step(s, v)
+    return s
+
+
+def good(**kw):
+    e = {"schema_version": 1, "event_id": "e1", "device_id": "noise-01",
+         "observed_at": iso(utc_now()), "metric": "sound_index", "zone": "A",
+         "value": 50.0, "unit": "index", "source": "simulated"}
+    e.update(kw)
+    return e
+
+
+class TestRule(unittest.TestCase):
+    def test_below_threshold_no_alarm(self):
+        self.assertFalse(feed([30, 31, 32, 33])["on"])
+
+    def test_boundary_exact_threshold(self):
+        self.assertFalse(feed([40, 40, 40, 40])["on"])
+
+    def test_alarm_on_above_threshold(self):
+        self.assertTrue(feed([50, 50, 50, 50])["on"])
+
+    def test_hysteresis_off_needs_two_windows(self):
+        s = feed([50, 50, 50, 50])
+        step(s, 10); self.assertTrue(s["on"])
+        step(s, 10); self.assertTrue(s["on"])
+        step(s, 10); self.assertFalse(s["on"])
+
+
+class TestValidation(unittest.TestCase):
+    def test_valid_event_accepted(self):
+        validate_event(good())
+
+    def test_text_value_rejected(self):
+        with self.assertRaises(ValueError):
+            validate_event(good(value="loud"))
+
+    def test_unknown_unit_rejected(self):
+        with self.assertRaises(ValueError):
+            validate_event(good(unit="dB"))
+
+    def test_out_of_range_rejected(self):
+        with self.assertRaises(ValueError):
+            validate_event(good(value=150))
+
+    def test_wrong_device_rejected(self):
+        with self.assertRaises(ValueError):
+            validate_event(good(device_id="other"))
+
+    def test_stale_event_rejected(self):
+        old = iso(utc_now() - timedelta(minutes=10))
+        with self.assertRaises(ValueError):
+            validate_event(good(observed_at=old))
+
+
+class TestDedup(unittest.TestCase):
+    def test_duplicate_event_id_ignored(self):
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE events (event_id TEXT PRIMARY KEY, value REAL)")
+        c1 = db.execute("INSERT OR IGNORE INTO events VALUES ('x', 1.0)")
+        c2 = db.execute("INSERT OR IGNORE INTO events VALUES ('x', 1.0)")
+        self.assertEqual((c1.rowcount, c2.rowcount), (1, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
