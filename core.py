@@ -72,3 +72,12 @@ def validate_event(e):
         raise ValueError("stale event")
     if age < -30:
         raise ValueError("event from the future")
+
+
+def ack_outcome(current_status, now, expires_at):
+    """New command status when an ACK arrives, or None if nothing changes."""
+    if current_status in ("applied", "applied_late"):
+        return None
+    if current_status in ("created", "sent") and now <= parse_ts(expires_at):
+        return "applied"
+    return "applied_late"

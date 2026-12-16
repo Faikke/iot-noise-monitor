@@ -4,11 +4,12 @@ from datetime import timedelta
 
 import paho.mqtt.client as mqtt
 
-from core import ON_T, OFF_T, WINDOW, OFF_N, MAX_AGE_S, DEVICE_ID, ZONES, utc_now, iso, parse_ts, step, validate_event
+from core import ON_T, OFF_T, WINDOW, OFF_N, MAX_AGE_S, DEVICE_ID, ZONES, utc_now, iso, parse_ts, step, validate_event, ack_outcome
 
 USER = os.environ["AIO_USER"]
 KEY = os.environ["AIO_KEY"]
 DB_PATH = "noise.db"
+MAX_MSG_BYTES = 2048
 
 # Правило (можна міняти для демонстрації)
 CMD_TTL_S = 10               # час очікування ACK
@@ -106,6 +107,9 @@ def send_command(action):
 
 
 def on_telemetry(raw):
+    if len(raw) > MAX_MSG_BYTES:
+        reject("message too large", raw)
+        return
     try:
         e = unwrap(raw)
         validate_event(e)
@@ -134,26 +138,33 @@ def on_telemetry(raw):
 
 
 def on_ack(raw):
+    if len(raw) > MAX_MSG_BYTES:
+        reject("message too large", raw)
+        return
     try:
         a = unwrap(raw)
         cid, status = str(a["command_id"]), str(a["status"])
-    except Exception:
-        reject("bad ack", raw)
+        if a.get("device_id") != DEVICE_ID:
+            raise ValueError("unknown device_id in ack")
+        if status != "applied":
+            raise ValueError("unsupported ack status")
+    except Exception as ex:
+        reject("bad ack: " + str(ex), raw)
         return
     with lock:
-        row = db.execute("SELECT status FROM commands WHERE command_id=?", (cid,)).fetchone()
+        row = db.execute("SELECT status, expires_at FROM commands WHERE command_id=?",
+                         (cid,)).fetchone()
         if row is None:
             print("ACK for unknown command (manual?):", cid)
             return
-        if row[0] in ("applied", "applied_late"):
-            return                           # дубль ACK
-        if status == "applied":
-            new = "applied" if row[0] in ("created", "sent") else "applied_late"
-            db.execute("UPDATE commands SET status=?, ack_at=? WHERE command_id=?",
-                       (new, iso(utc_now()), cid))
-            db.commit()
-            print(f"ACK {cid}: {new}")
-            publish_state()
+        new = ack_outcome(row[0], utc_now(), row[1])
+        if new is None:
+            return
+        db.execute("UPDATE commands SET status=?, ack_at=? WHERE command_id=?",
+                   (new, iso(utc_now()), cid))
+        db.commit()
+        print(f"ACK {cid}: {new}")
+        publish_state()
 
 
 def watchdog():
