@@ -15,6 +15,9 @@ const int PIN_B = 35;
 const int LED_PIN = 4;
 const unsigned long PERIOD_MS = 15000;
 
+float simOverrideA = -1.0;
+float simOverrideB = -1.0;
+
 unsigned long lastSample = 0;
 unsigned long seq = 0;
 String line;
@@ -56,6 +59,8 @@ class CmdCb : public BLECharacteristicCallbacks {
 
 float readIndex(int pin) {
 #if SIM_MODE
+  if (pin == PIN_A && simOverrideA >= 0) return simOverrideA;
+  if (pin == PIN_B && simOverrideB >= 0) return simOverrideB;
   long sum = 0;
   for (int i = 0; i < 16; i++) { sum += analogRead(pin); delay(1); }
   return (sum / 16.0) / 4095.0 * 100.0;
@@ -97,6 +102,46 @@ void sendSample(const char *zone, int pin) {
 }
 
 void handleLine(const String &l) {
+#if SIM_MODE
+  String diag = l;
+  diag.trim();
+  if (diag == "AUTO") {
+    simOverrideA = -1.0;
+    simOverrideB = -1.0;
+    Serial.println("[DIAG] Auto ADC mode");
+    return;
+  }
+  if (diag.startsWith("A=") || diag.startsWith("B=")) {
+    String text = diag.substring(2);
+    bool valid = text.length() > 0;
+    bool hasDigit = false;
+    bool hasDot = false;
+    for (unsigned int i = 0; i < text.length(); i++) {
+      char ch = text.charAt(i);
+      if (ch >= '0' && ch <= '9') {
+        hasDigit = true;
+      } else if (ch == '.' && !hasDot) {
+        hasDot = true;
+      } else {
+        valid = false;
+      }
+    }
+    float value = valid && hasDigit ? text.toFloat() : -1.0;
+    if (!valid || !hasDigit || value < 0 || value > 100) {
+      Serial.println("[DIAG] Invalid value");
+      return;
+    }
+    if (diag.charAt(0) == 'A') {
+      simOverrideA = value;
+      Serial.print("[DIAG] Zone A override = ");
+    } else {
+      simOverrideB = value;
+      Serial.print("[DIAG] Zone B override = ");
+    }
+    Serial.println(value);
+    return;
+  }
+#endif
   if (!l.startsWith("C,")) return;
   int comma = l.indexOf(',', 2);
   if (comma <= 2) return;

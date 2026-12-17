@@ -1,4 +1,4 @@
-import json, os, threading, time, uuid
+import json, os, re, sys, threading, time, uuid
 from datetime import datetime, timezone
 
 import paho.mqtt.client as mqtt
@@ -43,6 +43,28 @@ def on_message(c, u, msg):
         print("bad command:", e)
 
 
+def read_stdin():
+    for raw in sys.stdin:
+        command = raw.strip()
+        if command == "AUTO":
+            with lock:
+                ser.write(b"AUTO\n")
+            print("[DIAG] Auto ADC mode requested")
+            continue
+
+        match = re.fullmatch(r"(A|B)=((?:\d+(?:\.\d*)?|\.\d+))", command)
+        if match is None:
+            print("[DIAG] Invalid command")
+            continue
+        value = float(match.group(2))
+        if not 0 <= value <= 100:
+            print("[DIAG] Invalid value")
+            continue
+        with lock:
+            ser.write((command + "\n").encode())
+        print("[DIAG] Command sent:", command)
+
+
 client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
 client.username_pw_set(USER, KEY)
 client.on_connect = on_connect
@@ -50,10 +72,14 @@ client.on_message = on_message
 client.tls_set()
 client.connect("io.adafruit.com", 8883, 60)
 client.loop_start()
+threading.Thread(target=read_stdin, daemon=True).start()
 
 while True:
     raw = ser.readline().decode(errors="ignore").strip()
     if not raw:
+        continue
+    if raw.startswith("[DIAG]"):
+        print(raw)
         continue
     p = raw.split(",")
     if p[0] == "S" and len(p) == 4 and p[2] in ("A", "B"):
@@ -74,10 +100,14 @@ while True:
             "unit": "index",
             "source": "simulated",
         }
-        client.publish(T_TEL, json.dumps({"value": json.dumps(event)}))
+        info = client.publish(T_TEL, json.dumps({"value": json.dumps(event)}), qos=1)
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            print("telemetry publish failed:", info.rc)
         client.publish(T_ZONE[p[2]], value)
         print("->", event["zone"], value)
     elif p[0] == "A" and len(p) == 3:
         ack = {"command_id": p[1], "device_id": DEVICE_ID, "status": p[2], "ack_at": now()}
-        client.publish(T_ACK, json.dumps(ack))
+        info = client.publish(T_ACK, json.dumps(ack), qos=1)
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            print("ack publish failed:", info.rc)
         print("-> ack:", p[1])

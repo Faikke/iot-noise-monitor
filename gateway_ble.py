@@ -70,7 +70,9 @@ async def main():
             event = {"schema_version": 1, "event_id": str(uuid.uuid4()), "device_id": DEVICE_ID,
                      "observed_at": now(), "metric": "sound_index", "zone": p[2],
                      "value": value, "unit": "index", "source": "sensor"}
-            client.publish(T_TEL, json.dumps({"value": json.dumps(event)}))
+            info = client.publish(T_TEL, json.dumps({"value": json.dumps(event)}), qos=1)
+            if info.rc != mqtt.MQTT_ERR_SUCCESS:
+                print("telemetry publish failed:", info.rc)
             client.publish(T_ZONE[p[2]], value)
             print("->", p[2], value)
 
@@ -78,7 +80,9 @@ async def main():
         p = data.decode(errors="ignore").strip().split(",")
         if p[0] == "A" and len(p) == 3:
             ack = {"command_id": p[1], "device_id": DEVICE_ID, "status": p[2], "ack_at": now()}
-            client.publish(T_ACK, json.dumps(ack))
+            info = client.publish(T_ACK, json.dumps(ack), qos=1)
+            if info.rc != mqtt.MQTT_ERR_SUCCESS:
+                print("ack publish failed:", info.rc)
             print("-> ack:", p[1])
 
     def match(d, ad):
