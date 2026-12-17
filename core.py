@@ -81,3 +81,14 @@ def ack_outcome(current_status, now, expires_at):
     if current_status in ("created", "sent") and now <= parse_ts(expires_at):
         return "applied"
     return "applied_late"
+
+
+def apply_event_if_new(db, event_id, value, zone_state):
+    cur = db.execute(
+        "INSERT OR IGNORE INTO events (event_id, value) VALUES (?, ?)",
+        (event_id, value),
+    )
+    if cur.rowcount == 0:
+        return False
+    step(zone_state, value)
+    return True

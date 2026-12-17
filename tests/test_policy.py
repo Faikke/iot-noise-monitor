@@ -1,7 +1,15 @@
 import os, sqlite3, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core import new_zone, step, validate_event, utc_now, iso
+from core import (
+    ack_outcome,
+    apply_event_if_new,
+    new_zone,
+    step,
+    validate_event,
+    utc_now,
+    iso,
+)
 from datetime import timedelta
 
 
@@ -67,9 +75,38 @@ class TestDedup(unittest.TestCase):
     def test_duplicate_event_id_ignored(self):
         db = sqlite3.connect(":memory:")
         db.execute("CREATE TABLE events (event_id TEXT PRIMARY KEY, value REAL)")
-        c1 = db.execute("INSERT OR IGNORE INTO events VALUES ('x', 1.0)")
-        c2 = db.execute("INSERT OR IGNORE INTO events VALUES ('x', 1.0)")
-        self.assertEqual((c1.rowcount, c2.rowcount), (1, 0))
+        s = new_zone()
+
+        self.assertTrue(apply_event_if_new(db, "x", 50.0, s))
+        self.assertFalse(apply_event_if_new(db, "x", 50.0, s))
+        self.assertEqual(list(s["buf"]), [50.0])
+        self.assertFalse(s["on"])
+
+
+class TestAckOutcome(unittest.TestCase):
+    def test_ack_on_time_applied(self):
+        now = utc_now()
+        expires_at = iso(now + timedelta(seconds=10))
+        for status in ("sent", "created"):
+            with self.subTest(status=status):
+                self.assertEqual(ack_outcome(status, now, expires_at), "applied")
+
+    def test_ack_late_after_expiry_or_unknown(self):
+        now = utc_now()
+        expires_at = iso(now - timedelta(seconds=10))
+        for status in ("sent", "unknown"):
+            with self.subTest(status=status):
+                self.assertEqual(
+                    ack_outcome(status, now, expires_at),
+                    "applied_late",
+                )
+
+    def test_ack_duplicate_ignored(self):
+        now = utc_now()
+        expires_at = iso(now + timedelta(seconds=10))
+        for status in ("applied", "applied_late"):
+            with self.subTest(status=status):
+                self.assertIsNone(ack_outcome(status, now, expires_at))
 
 
 if __name__ == "__main__":
